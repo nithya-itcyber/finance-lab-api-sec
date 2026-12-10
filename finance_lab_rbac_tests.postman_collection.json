@@ -1,0 +1,173 @@
+﻿{
+  "info": {
+    "name": "Finance Lab RBAC & Security Tests",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "base_url", "value": "http://127.0.0.1:8000" },
+    { "key": "lecteur_token", "value": "" },
+    { "key": "gestionnaire_token", "value": "" },
+    { "key": "admin_token", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "Login - Lecteur",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status 200', function () { pm.response.to.have.status(200); });",
+              "const data = pm.response.json();",
+              "pm.collectionVariables.set('lecteur_token', data.access_token);"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"login\": \"lucas\", \"mot_de_passe\": \"azerty\"}"
+        },
+        "url": "{{base_url}}/login"
+      }
+    },
+    {
+      "name": "Login - Gestionnaire",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status 200', function () { pm.response.to.have.status(200); });",
+              "const data = pm.response.json();",
+              "pm.collectionVariables.set('gestionnaire_token', data.access_token);"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"login\": \"marie\", \"mot_de_passe\": \"marie2024\"}"
+        },
+        "url": "{{base_url}}/login"
+      }
+    },
+    {
+      "name": "GET /comptes as Lecteur (Masked IBAN)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status 200', function () { pm.response.to.have.status(200); });",
+              "const rows = pm.response.json();",
+              "pm.test('IBAN masked with asterisks', function () {",
+              "  pm.expect(rows[0].iban).to.include('*');",
+              "});"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{lecteur_token}}" }],
+        "url": "{{base_url}}/comptes"
+      }
+    },
+    {
+      "name": "GET /comptes as Gestionnaire (Full IBAN)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status 200', function () { pm.response.to.have.status(200); });",
+              "const rows = pm.response.json();",
+              "pm.test('IBAN unmasked', function () {",
+              "  pm.expect(rows[0].iban).to.not.include('*');",
+              "});"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{gestionnaire_token}}" }],
+        "url": "{{base_url}}/comptes"
+      }
+    },
+    {
+      "name": "POST /clients as Lecteur (Forbidden 403)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status 403', function () { pm.response.to.have.status(403); });"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{lecteur_token}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"nom\": \"Dupont\", \"prenom\": \"Jean\", \"email\": \"jean.dupont@example.com\", \"telephone\": \"0612345678\"}"
+        },
+        "url": "{{base_url}}/clients"
+      }
+    },
+    {
+      "name": "GET /utilisateurs as Gestionnaire (Forbidden 403)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status 403', function () { pm.response.to.have.status(403); });"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{gestionnaire_token}}" }],
+        "url": "{{base_url}}/utilisateurs"
+      }
+    },
+    {
+      "name": "Unauthenticated GET /clients (401)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status 401', function () { pm.response.to.have.status(401); });"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/clients"
+      }
+    }
+  ]
+}
