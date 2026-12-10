@@ -151,3 +151,18 @@ def virement(source: int, destination: int, montant: Decimal, **conn_kwargs):
             "INSERT INTO transactions (compte_id, montant, libelle) VALUES (%s, %s, %s)",
             (destination, montant_dec, "Virement reçu"),
         )
+
+def masquer_iban(iban: str | None) -> str | None:
+    if not iban:
+        return iban
+    s = str(iban).strip()
+    if len(s) <= 8:
+        return "*" * len(s)
+    return f"{s[:4]}{'*' * (len(s) - 8)}{s[-4:]}"
+
+
+def formater_compte(compte: dict, role: str) -> dict:
+    copie = dict(compte)
+    if role == "lecteur" and "iban" in copie:
+        copie["iban"] = masquer_iban(copie["iban"])
+    return copie

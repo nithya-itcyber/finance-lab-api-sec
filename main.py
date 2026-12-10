@@ -6,6 +6,7 @@ from typing import Literal
 
 import bcrypt
 from fastapi import Depends, FastAPI, HTTPException, Path, Query
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import jwt
@@ -23,6 +24,14 @@ app = FastAPI(
     docs_url="/docs" if _debug_actif else None,
     redoc_url="/redoc" if _debug_actif else None,
     openapi_url="/openapi.json" if _debug_actif else None,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=getattr(config, "CORS_ORIGINS", ["http://127.0.0.1:8000", "http://localhost:8000"]),
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -114,7 +123,7 @@ def verifier_mot_de_passe(mot_de_passe: str, hash_stocke: str | None) -> bool:
 
 def creer_token_acces(utilisateur: dict) -> str:
     maintenant = datetime.now(timezone.utc)
-    expiration = maintenant + timedelta(minutes=getattr(config, "JWT_EXPIRE_MINUTES", 60))
+    expiration = maintenant + timedelta(minutes=getattr(config, "JWT_EXPIRE_MINUTES", 15))
     payload = {
         "sub": str(utilisateur["id"]),
         "login": utilisateur["login"],
@@ -127,6 +136,17 @@ def creer_token_acces(utilisateur: dict) -> str:
         config.JWT_SECRET_KEY,
         algorithm=getattr(config, "JWT_ALGORITHM", "HS256"),
     )
+
+
+def db_kwargs_pour_role(role: str | None) -> dict:
+    creds_map = getattr(config, "DB_ROLE_CREDENTIALS", {})
+    if role and role in creds_map:
+        db_user, db_pass = creds_map[role]
+        return {"db_user": db_user, "db_password": db_pass}
+    return {
+        "db_user": getattr(config, "DB_USER", "fl_lecteur"),
+        "db_password": getattr(config, "DB_PASSWORD", ""),
+    }
 
 
 def get_utilisateur_courant(
@@ -184,9 +204,9 @@ def racine():
     return {"message": "Finance Lab API opérationnelle"}
 
 
-@app.post("/auth/login")
-def login(payload: LoginRequest):
-    utilisateur = depot.trouver_utilisateur_par_login(payload.login)
+def _executer_login(payload: LoginRequest):
+    # Lookup uses the lecteur DB account before a session role is established
+    utilisateur = depot.trouver_utilisateur_par_login(payload.login, **db_kwargs_pour_role("lecteur"))
     if not utilisateur or not verifier_mot_de_passe(payload.mot_de_passe, utilisateur.get("mot_de_passe")):
         raise HTTPException(status_code=401, detail="Identifiants invalides")
 
@@ -200,37 +220,48 @@ def login(payload: LoginRequest):
     }
 
 
+@app.post("/auth/login")
+def login(payload: LoginRequest):
+    return _executer_login(payload)
+
+
+@app.post("/login")
+def login_racine(payload: LoginRequest):
+    return _executer_login(payload)
+
+
 @app.get("/utilisateurs")
-def utilisateurs(_: dict = Depends(exiger_roles("admin"))):
-    return depot.lister_utilisateurs()
+def utilisateurs(utilisateur: dict = Depends(exiger_roles("admin"))):
+    return depot.lister_utilisateurs(**db_kwargs_pour_role(utilisateur["role"]))
 
 
 @app.post("/utilisateurs", status_code=201)
 def creer_utilisateur(
     payload: CreationUtilisateurRequest,
-    _: dict = Depends(exiger_roles("admin")),
+    utilisateur: dict = Depends(exiger_roles("admin")),
 ):
-    if depot.trouver_utilisateur_par_login(payload.login):
+    db_kw = db_kwargs_pour_role(utilisateur["role"])
+    if depot.trouver_utilisateur_par_login(payload.login, **db_kw):
         raise HTTPException(status_code=409, detail="Ce login existe déjà")
     mot_de_passe_hash = hacher_mot_de_passe(payload.mot_de_passe)
-    user_id = depot.creer_utilisateur(payload.login, mot_de_passe_hash, payload.role)
+    user_id = depot.creer_utilisateur(payload.login, mot_de_passe_hash, payload.role, **db_kw)
     return {"id": user_id, "login": payload.login, "role": payload.role}
 
 
 @app.get("/clients")
 def clients(
     nom: str | None = Query(default=None, max_length=80),
-    _: dict = Depends(exiger_roles("lecteur", "gestionnaire", "admin")),
+    utilisateur: dict = Depends(exiger_roles("lecteur", "gestionnaire", "admin")),
 ):
-    return depot.lister_clients(nom)
+    return depot.lister_clients(nom, **db_kwargs_pour_role(utilisateur["role"]))
 
 
 @app.get("/clients/{id_client}")
 def detail_client(
     id_client: int = Path(..., gt=0),
-    _: dict = Depends(exiger_roles("lecteur", "gestionnaire", "admin")),
+    utilisateur: dict = Depends(exiger_roles("lecteur", "gestionnaire", "admin")),
 ):
-    client = depot.trouver_client(id_client)
+    client = depot.trouver_client(id_client, **db_kwargs_pour_role(utilisateur["role"]))
     if not client:
         raise HTTPException(status_code=404, detail="Client introuvable")
     return client
@@ -239,9 +270,9 @@ def detail_client(
 @app.get("/clients/{id_client}/fiche", response_class=HTMLResponse)
 def fiche_client_html(
     id_client: int = Path(..., gt=0),
-    _: dict = Depends(exiger_roles("lecteur", "gestionnaire", "admin")),
+    utilisateur: dict = Depends(exiger_roles("lecteur", "gestionnaire", "admin")),
 ):
-    client = depot.trouver_client(id_client)
+    client = depot.trouver_client(id_client, **db_kwargs_pour_role(utilisateur["role"]))
     if not client:
         raise HTTPException(status_code=404, detail="Client introuvable")
 
@@ -271,10 +302,16 @@ def fiche_client_html(
 @app.post("/clients", status_code=201)
 def creer_client(
     payload: ClientPayload,
-    _: dict = Depends(exiger_roles("gestionnaire", "admin")),
+    utilisateur: dict = Depends(exiger_roles("gestionnaire", "admin")),
 ):
     try:
-        client_id = depot.creer_client(payload.nom, payload.prenom, payload.email, payload.telephone)
+        client_id = depot.creer_client(
+            payload.nom,
+            payload.prenom,
+            payload.email,
+            payload.telephone,
+            **db_kwargs_pour_role(utilisateur["role"]),
+        )
     except pymysql.err.IntegrityError as exc:
         raise HTTPException(status_code=409, detail="Conflit lors de la création du client") from exc
     return {"id": client_id, **payload.model_dump()}
@@ -284,12 +321,13 @@ def creer_client(
 def modifier_client(
     payload: ClientPayload,
     id_client: int = Path(..., gt=0),
-    _: dict = Depends(exiger_roles("gestionnaire", "admin")),
+    utilisateur: dict = Depends(exiger_roles("gestionnaire", "admin")),
 ):
-    if not depot.trouver_client(id_client):
+    db_kw = db_kwargs_pour_role(utilisateur["role"])
+    if not depot.trouver_client(id_client, **db_kw):
         raise HTTPException(status_code=404, detail="Client introuvable")
     try:
-        depot.modifier_client(id_client, payload.nom, payload.prenom, payload.email, payload.telephone)
+        depot.modifier_client(id_client, payload.nom, payload.prenom, payload.email, payload.telephone, **db_kw)
     except pymysql.err.IntegrityError as exc:
         raise HTTPException(status_code=409, detail="Conflit lors de la mise à jour du client") from exc
     return {"id": id_client, **payload.model_dump()}
@@ -298,55 +336,63 @@ def modifier_client(
 @app.delete("/clients/{id_client}")
 def supprimer_client(
     id_client: int = Path(..., gt=0),
-    _: dict = Depends(exiger_roles("admin")),
+    utilisateur: dict = Depends(exiger_roles("admin")),
 ):
-    if not depot.trouver_client(id_client):
+    db_kw = db_kwargs_pour_role(utilisateur["role"])
+    if not depot.trouver_client(id_client, **db_kw):
         raise HTTPException(status_code=404, detail="Client introuvable")
     try:
-        depot.supprimer_client(id_client)
+        depot.supprimer_client(id_client, **db_kw)
     except pymysql.err.IntegrityError as exc:
         raise HTTPException(status_code=409, detail="Impossible de supprimer ce client (comptes associés)") from exc
     return {"message": "Client supprimé", "id": id_client}
 
 
 @app.get("/comptes")
-def comptes(_: dict = Depends(exiger_roles("lecteur", "gestionnaire", "admin"))):
-    return depot.lister_comptes()
+def comptes(utilisateur: dict = Depends(exiger_roles("lecteur", "gestionnaire", "admin"))):
+    rows = depot.lister_comptes(**db_kwargs_pour_role(utilisateur["role"]))
+    return [depot.formater_compte(c, utilisateur["role"]) for c in rows]
 
 
 @app.get("/comptes/{id_compte}")
 def detail_compte(
     id_compte: int = Path(..., gt=0),
-    _: dict = Depends(exiger_roles("lecteur", "gestionnaire", "admin")),
+    utilisateur: dict = Depends(exiger_roles("lecteur", "gestionnaire", "admin")),
 ):
-    compte = depot.trouver_compte(id_compte)
+    compte = depot.trouver_compte(id_compte, **db_kwargs_pour_role(utilisateur["role"]))
     if not compte:
         raise HTTPException(status_code=404, detail="Compte introuvable")
-    return compte
+    return depot.formater_compte(compte, utilisateur["role"])
 
 
 @app.get("/transactions")
 def transactions(
     compte_id: int | None = Query(default=None, gt=0),
-    _: dict = Depends(exiger_roles("lecteur", "gestionnaire", "admin")),
+    utilisateur: dict = Depends(exiger_roles("lecteur", "gestionnaire", "admin")),
 ):
-    return depot.lister_transactions(compte_id)
+    return depot.lister_transactions(compte_id, **db_kwargs_pour_role(utilisateur["role"]))
 
 
 @app.post("/virements")
 def effectuer_virement(
     payload: VirementRequest,
-    _: dict = Depends(exiger_roles("gestionnaire", "admin")),
+    utilisateur: dict = Depends(exiger_roles("gestionnaire", "admin")),
 ):
     try:
         montant_dec = Decimal(str(payload.montant))
     except InvalidOperation as exc:
         raise HTTPException(status_code=422, detail="Montant invalide") from exc
 
-    depot.virement(payload.source, payload.destination, montant_dec)
+    depot.virement(
+        payload.source,
+        payload.destination,
+        montant_dec,
+        **db_kwargs_pour_role(utilisateur["role"]),
+    )
     return {
         "message": "Virement effectué",
         "source": payload.source,
         "destination": payload.destination,
         "montant": str(montant_dec),
     }
+
